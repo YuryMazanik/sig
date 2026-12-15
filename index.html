@@ -346,7 +346,6 @@
         transform: scale(1.2);
     }
 
-    /* 📱 Мобильная адаптация для главного экрана */
     @media (max-width: 900px) {
         .container {
             flex-direction: column;
@@ -446,15 +445,64 @@
 		let currentCategoryIndex = null;
 		let currentQuestionIndex = null;
 
-		// Канал связи для второго экрана (телевизора)
 		const gameChannel = new BroadcastChannel('svoya_igra_channel');
 		let isTvConnected = false;
+
+		function safeDecodeURIComponent(str) {
+			try {
+				return decodeURIComponent(str);
+			} catch (e) {
+				return str;
+			}
+		}
+
+		function normalizeKey(str) {
+			if (!str) return "";
+			return safeDecodeURIComponent(String(str))
+				.normalize("NFC")
+				.replace(/\\/g, "/")
+				.replace(/^\/+/, "")
+				.trim()
+				.toLowerCase();
+		}
+
+		function getBaseName(str) {
+			const norm = normalizeKey(str).replace(/^#|#$/g, "");
+			const parts = norm.split("/");
+			return parts[parts.length - 1] || "";
+		}
+
+		function resolveImage(rawRef) {
+			if (!rawRef) return "";
+			const trimmed = String(rawRef).trim();
+			if (/^(https?:|data:|blob:)/i.test(trimmed)) {
+				return trimmed;
+			}
+
+			const normFull = normalizeKey(trimmed);
+			const baseName = getBaseName(trimmed);
+			const baseNoExt = baseName.replace(/\.[^.]+$/, "");
+
+			if (localImageFiles[normFull]) return localImageFiles[normFull];
+			if (localImageFiles["images/" + baseName]) return localImageFiles["images/" + baseName];
+			if (localImageFiles[baseName]) return localImageFiles[baseName];
+
+			if (baseNoExt) {
+				for (const [key, val] of Object.entries(localImageFiles)) {
+					const keyBase = getBaseName(key).replace(/\.[^.]+$/, "");
+					if (keyBase === baseNoExt) {
+						return val;
+					}
+				}
+			}
+
+			return "";
+		}
 
 		function openDisplayWindow() {
 			window.open('display.html', '_blank', 'width=1280,height=720');
 		}
 
-		// Управление модальным окном настроек
 		function openSettingsModal() {
 			document.getElementById("settingsModal").classList.add('open');
 		}
@@ -463,7 +511,6 @@
 			document.getElementById("settingsModal").classList.remove('open');
 		}
 
-		// Функция установки фона через confirm/prompt
 		function setCustomBackground() {
 			let bgUrl = prompt("Введите URL (ссылку) на картинку для заднего фона:", localStorage.getItem("customBgUrl") || "");
 			if (bgUrl !== null) {
@@ -476,23 +523,18 @@
 				}
 				syncTVBoard();
 			}
-			
 		}
 
-		// Слушаем сообщения от ТВ-экрана
 		gameChannel.onmessage = function(event) {
 			const data = event.data;
-			if (data.action === 'tvConnected') {
-				isTvConnected = true;
-				syncTVBoard();
-			} else if (data.action === 'requestSync') {
+			if (data.action === 'tvConnected' || data.action === 'requestSync') {
 				isTvConnected = true;
 				syncTVBoard();
 			}
 		};
 
 		function syncTVBoard() {
-			if(isTvConnected) {
+			if (isTvConnected) {
 				gameChannel.postMessage({
 					action: 'initBoard',
 					round: currentRound,
@@ -503,7 +545,6 @@
 			}
 		}
 
-		// Инициализация IndexedDB для хранения пакетов
 		let db;
 		const dbRequest = indexedDB.open("SvoyaIgraDB", 1);
 
@@ -541,7 +582,7 @@
 			}
 			const transaction = db.transaction(["gameData"], "readonly");
 			const store = transaction.objectStore("gameData");
-			
+
 			const reqQuestions = store.get("roundQuestion");
 			reqQuestions.onsuccess = function() {
 				if (reqQuestions.result) {
@@ -549,7 +590,7 @@
 				} else {
 					roundQuestion = defaultQuestions;
 				}
-				
+
 				if (!roundQuestion[currentRound]) {
 					currentRound = 0;
 					localStorage.setItem("currentRound", 0);
@@ -580,7 +621,7 @@
 			}
 			categories = roundQuestion[currentRound];
 			initBoard();
-			document.querySelector('.roundText').innerHTML = 'Round ' + (currentRound + 1);
+			document.querySelector('.roundText').innerHTML = 'Раунд ' + (currentRound + 1);
 		}
 
 		function getYouTubeId(url) {
@@ -607,17 +648,15 @@
 				const reader = new FileReader();
 				reader.onload = function(e) {
 					JSZip.loadAsync(e.target.result).then(async function(zip) {
-						let xmlFile = null;
 						let tempImages = {};
-
 						let xmlEntry = null;
 						let imageEntries = [];
 
 						zip.forEach(function (relativePath, zipEntry) {
-							const lowerPath = relativePath.toLowerCase();
-							if (lowerPath.endsWith('content.xml')) {
+							const normPath = normalizeKey(relativePath);
+							if (!zipEntry.dir && normPath.endsWith("content.xml")) {
 								xmlEntry = zipEntry;
-							} else if (lowerPath.includes('images/') && !zipEntry.dir) {
+							} else if (!zipEntry.dir && /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(normPath)) {
 								imageEntries.push({ path: relativePath, entry: zipEntry });
 							}
 						});
@@ -636,11 +675,17 @@
 									r.readAsDataURL(contentBlob);
 								});
 
-								let fileNameOnly = imgObj.path.split('/').pop().toLowerCase();
-								tempImages[fileNameOnly] = base64Data;
-								tempImages[imgObj.path.toLowerCase()] = base64Data;
+								const normPath = normalizeKey(imgObj.path);
+								const baseName = getBaseName(imgObj.path);
+
+								if (baseName) {
+									tempImages[baseName] = base64Data;
+								}
+								if (normPath) {
+									tempImages[normPath] = base64Data;
+								}
 							} catch (err) {
-								console.error("Ошибка чтения картинки из архива:", imgObj.path);
+								console.error("Ошибка чтения картинки из архива:", imgObj.path, err);
 							}
 						}
 
@@ -649,7 +694,6 @@
 
 						const xmlText = await xmlEntry.async("text");
 						parseAndSaveXmlContent(xmlText);
-
 					}).catch(function(err) {
 						console.error(err);
 						alert("Ошибка при распаковке .siq архива. Убедитесь, что это корректный файл.");
@@ -680,7 +724,7 @@
 					const themes = roundNode.querySelectorAll("themes > theme");
 
 					themes.forEach((themeNode) => {
-						const themeName = themeNode.getAttribute("name") || "Без названия";
+						const themeName = (themeNode.getAttribute("name") || "Без названия").normalize("NFC");
 						const questionsList = [];
 						const xmlQuestions = themeNode.querySelectorAll("questions > question");
 
@@ -696,20 +740,20 @@
 
 							const atoms = qNode.querySelectorAll("scenario > atom");
 							atoms.forEach(atom => {
-								let text = atom.textContent.trim();
+								let text = atom.textContent.trim().normalize("NFC");
 								const type = atom.getAttribute("type");
-								let fileNameOnly = text.split('/').pop().split('\\').pop().replace(/^#|#$/g, '').toLowerCase();
+								const resolvedImg = resolveImage(text);
 
 								if (!type || type === "text") {
-									if (text.startsWith("http://") || text.startsWith("https://")) {
-										if (text.match(/\.(jpeg|jpg|gif|png)$/i)) imgLink = text;
-									} else if (localImageFiles[fileNameOnly]) {
-										imgLink = localImageFiles[fileNameOnly];
+									if (resolvedImg) {
+										imgLink = resolvedImg;
+									} else if (/^https?:\/\/.+\.(jpeg|jpg|gif|png|webp)(\?.*)?$/i.test(text)) {
+										imgLink = text;
 									} else {
 										qText += (qText ? " " : "") + text;
 									}
 								} else if (type === "image") {
-									imgLink = localImageFiles[fileNameOnly] || text;
+									imgLink = resolvedImg || text;
 								} else if (type === "video" && !ytLink) {
 									ytLink = text;
 								}
@@ -721,20 +765,20 @@
 								const items = param.querySelectorAll("item");
 
 								items.forEach(item => {
-									let text = item.textContent.trim();
+									let text = item.textContent.trim().normalize("NFC");
 									let isRef = item.getAttribute("isRef") === "True";
 									let itemType = item.getAttribute("type");
-									let fileNameOnly = text.split('/').pop().split('\\').pop().toLowerCase();
+									const resolvedImg = resolveImage(text);
 
 									if (paramName === "question") {
-										if (itemType === "image" || isRef || text.match(/\.(jpeg|jpg|gif|png)$/i)) {
-											imgLink = localImageFiles[fileNameOnly] || text;
+										if (itemType === "image" || isRef || resolvedImg || /\.(jpeg|jpg|gif|png|webp)$/i.test(text)) {
+											imgLink = resolvedImg || text;
 										} else if (itemType === "text" || !itemType) {
 											qText += (qText ? " " : "") + text;
 										}
 									} else if (paramName === "answer") {
-										if (itemType === "image" || isRef || text.match(/\.(jpeg|jpg|gif|png)$/i)) {
-											ansImgLink = localImageFiles[fileNameOnly] || text;
+										if (itemType === "image" || isRef || resolvedImg || /\.(jpeg|jpg|gif|png|webp)$/i.test(text)) {
+											ansImgLink = resolvedImg || text;
 										}
 									}
 								});
@@ -745,10 +789,10 @@
 							const rights = qNode.querySelectorAll("right > answer");
 							let answersArr = [];
 							rights.forEach(ans => {
-								let ansText = ans.textContent.trim();
+								let ansText = ans.textContent.trim().normalize("NFC");
 								if (ansText) answersArr.push(ansText);
 							});
-							
+
 							aText = answersArr.length > 0 ? answersArr.join(", ") : "";
 							if (ansImgLink) {
 								aText += (aText ? "<br>" : "") + '<img src="' + ansImgLink + '" style="max-width:100%; max-height:300px; border-radius:8px; margin-top:10px;" alt="Картинка к ответу">';
@@ -784,10 +828,10 @@
 					localStorage.removeItem("usedQuestions");
 					usedQuestions = {};
 					categories = roundQuestion[currentRound];
-					
+
 					saveDataToDB("roundQuestion", roundQuestion, function() {
 						initBoard();
-						document.querySelector('.roundText').innerHTML = 'Round ' + (currentRound + 1);
+						document.querySelector('.roundText').innerHTML = 'Раунд ' + (currentRound + 1);
 						alert("Пакет .siq успешно загружен и сохранен!");
 					});
 				} else {
@@ -837,7 +881,7 @@
 			currentQuestion = categories[catIndex].questions[qIndex];
 
 			const correctAnswerEl = document.querySelector(".correctAnswer");
-			
+
 			if (isTvConnected) {
 				correctAnswerEl.innerHTML = "Ответ: " + currentQuestion.answer;
 				correctAnswerEl.style.display = "block";
@@ -894,7 +938,7 @@
 			const qId = currentRound + "-" + catIndex + "-" + qIndex;
 			renderPlayerControls(qId);
 			saveUsedQuestions();
-		
+
 			cellElem.classList.add("used");
 			document.getElementById("questionModal").classList.add('open');
 
@@ -911,7 +955,7 @@
 			let isUsed = false;
 			modalControls.innerHTML = "";
 
-			if(typeof usedQuestions[qId] === 'undefined') {
+			if (typeof usedQuestions[qId] === 'undefined') {
 				usedQuestions[qId] = {};
 			} else {
 				isUsed = true;
@@ -939,7 +983,7 @@
 						updateScore(player.id, currentQuestion.value);
 						spanScore.textContent = Number(spanScore.textContent) + Number(currentQuestion.value);
 						spanScore.style.color = "green";
-						
+
 						usedQuestions[qId][player.id] = true;
 						saveUsedQuestions();
 						btnCorrect.disabled = true;
@@ -977,10 +1021,10 @@
 					spanScore.remove();
 					btnCorrect.disabled = true;
 					btnWrong.disabled = true;
-					if(typeof usedQuestions[qId][player.id] === 'undefined') {
+					if (typeof usedQuestions[qId][player.id] === 'undefined') {
 						btnCorrect.style.opacity = 0.1;
 						btnWrong.style.opacity = 0.1;
-					} else if(usedQuestions[qId][player.id]) {
+					} else if (usedQuestions[qId][player.id]) {
 						btnCorrect.style.opacity = 0.5;
 						btnWrong.style.opacity = 0.1;
 					} else {
@@ -1021,7 +1065,7 @@
 			imgCont.style.display = "none";
 			document.getElementById("questionModal").classList.remove('open');
 
-			gameChannel.postMessage({ 
+			gameChannel.postMessage({
 				action: 'close',
 				used: usedQuestions,
 				players: players
@@ -1031,7 +1075,7 @@
 		function addPlayer() {
 			let name = prompt("Введите имя игрока:");
 			if (name && name.trim()) {
-				players.push({id: players.length+1, name: name.trim(), score: 0 });
+				players.push({ id: players.length + 1, name: name.trim(), score: 0 });
 				savePlayers();
 				renderLeaderboard();
 			}
@@ -1039,7 +1083,7 @@
 
 		function updateScore(playerId, points, fullUpdate) {
 			const playerIndex = players.findIndex(item => item.id === playerId);
-			if(fullUpdate) {
+			if (fullUpdate) {
 				players[playerIndex].score = Number(points);
 			} else {
 				players[playerIndex].score += Number(points);
@@ -1077,7 +1121,7 @@
 			sortPlayers.forEach((player) => {
 				const div = document.createElement("div");
 				div.className = "player";
-				
+
 				const scoreSpan = document.createElement("span");
 				scoreSpan.textContent = player.score;
 				scoreSpan.style.cursor = "pointer";
@@ -1110,7 +1154,6 @@
 		}
 
 		window.onload = function () {
-			// Восстанавливаем сохраненный пользовательский фон при загрузке
 			let savedBg = localStorage.getItem("customBgUrl");
 			if (savedBg) {
 				document.body.style.backgroundImage = `url('${savedBg}')`;
